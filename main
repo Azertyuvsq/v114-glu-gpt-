@@ -1,0 +1,112 @@
+#! /usr/bin/python3
+
+from _all import *
+
+from rl.algos import PPO, BANDIT
+
+
+'''
+
+L=12
+d=114
+lr=1e-4
+bs=64/80/96
+geglu->ffn
+
+ms={
+	1m:24,
+	5m: 6,
+	15m:3,
+}
+[...3 15m...][...6 5m...][...24 1m...] pas tous de t0
+
+1m de t0
+5m de t0-ms[1m]*1
+15m de t0-ms[1m]-ms[m]*5
+...
+
+'''
+
+
+def ppo_LHC(command):
+	try:
+		PPO(
+			command=command,
+			parameters={
+				'C':'64', 'lr':'1e-5', 'K':'1',
+				#
+				'ɑ' : '0.20',
+				'ß' : '0.00',
+			}
+		).mainloop()
+	except torch.OutOfMemoryError:
+		print(ROUGE('[x] torch.OutOfMemoryError'))
+
+
+
+
+def precompute_LHC(split):
+	assert split in ['train', 'test']
+	#
+	print(VERT(f'[*] Pre-computing {split} ...'))
+	#	net
+	policy = LHC.load('BEST')
+	
+	#	z
+	z = Z(split)
+
+	#	seeds
+	seeds_all = z.valid_seeds
+	bsize     = 512
+	all_Vs0   = torch.zeros(*[0, 2], dtype=float32, device=device)
+	TOT       = int(seeds_all.size(0)) // bsize + 1
+
+	with torch_eval(policy):
+		for k in tqdm(range(TOT)):
+
+			#	f(x)
+			seeds = seeds_all[k*bsize : k*bsize + bsize]
+			use = UseLHC(policy, z, seeds)
+			l = use.forward_Tclose()
+			π = MDP.soft(l)
+
+			#	V[s0]
+			pnl = z.pnl.get_pnl_mdp(seeds)
+			new_Vs0 = MDP_LHC.get_Es0(pnl, π)
+
+			#	update
+			all_Vs0 = cat([all_Vs0, new_Vs0], 0) #add batch
+
+	print(all_Vs0.shape)
+
+	if f'{split}_Vs0.pt' in os.listdir('tmp'): os.system(f'rm tmp/{split}_Vs0.pt')
+	torch.save(all_Vs0.cpu(), f'tmp/{split}_Vs0.pt')
+
+
+
+
+def bandit_WOL(command):
+	try:
+		BANDIT(
+			command=command,
+			parameters={'C':'64', 'lr':'5e-5', 'ß':'1.0'}
+		).mainloop()
+	except torch.OutOfMemoryError:
+		print(ROUGE('[x] torch.OutOfMemoryError'))
+
+
+
+
+if __name__ == "__main__":
+
+	#	--- Args ---
+	function, command, = ARGS(None, None, args=argv)
+
+	if function == 'LHC':
+		ppo_LHC(command)
+
+	if function == 'precompute':
+		precompute_LHC(command)
+		
+	if function == 'WOL':
+		bandit_WOL(command)

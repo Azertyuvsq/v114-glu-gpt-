@@ -1,0 +1,149 @@
+#! /usr/bin/python3
+
+from _all import *
+
+#	--- Args ---
+is_Lhc_or_woL, file, = ARGS(None, None, args=argv)
+
+if is_Lhc_or_woL == 'LHC':
+	#	--- Net ---
+	net_Lhc = LHC.load(file)
+
+	#	--- Sampler ---
+	smart = Z(split='test')
+	seeds = smart.get_seeds(1)
+
+	uselhc = UseLHC(net_Lhc, smart, seeds=seeds)
+
+	pnl = smart.pnl.get_pnl_mdp(seeds)
+	p0,p1 = smart.pnl.get_p0p1(seeds) #[B,_,M]
+
+	with torch_eval(net_Lhc):
+		lLhc = uselhc.forward_Tclose()
+		πLhc = MDP.soft(lLhc) #[L,B,T,2]
+
+		A = MDP_LHC.get_Asa(pnl, πLhc)
+
+	#pnl = pnl[0,:,:]	#[B,T,L]
+	#p0  = p0 [0]		#1
+	#p1  = p1 [0,:]		#[T]
+
+	print(TITRE(MRK))
+
+	print(TITRE('Lhc'))
+	print(torchprobs( lLhc[0,:,:,:].permute(1,2,0) ))
+
+	print(TITRE('Probs hold'))
+	print(ITALIQUE(torchprobs( πLhc[0,:,:,0].permute(1,0) )))
+
+	print(TITRE('P&L'))
+	print(GRIS(ITALIQUE(torchprobs(pnl[0].transpose(-1,-2)))))
+
+	#	=======================================
+
+	#
+	fig, ax = plt.subplots(4)
+	#	----------------
+	_p0 = p0[0].cpu().numpy()
+	delta = _p0*(1+1/FEE)/(1/FEE-1) - _p0
+	_p1 = p1[0,:].cpu().numpy()
+	#	----------------
+	ax[0].plot([_p0]+list(_p1[:]), '-x')
+	ax[0].plot(lrange(1+Tclose+1), [_p0+delta]*(1+Tclose+1), color='green', label='Premium Buy')
+	ax[0].plot(lrange(1+Tclose+1), [_p0-delta]*(1+Tclose+1), color='red', label='Premium Sell')
+	ax[0].plot([1,1],[_p0+delta, _p0-delta], color='black')
+	ax[0].grid(True)
+	ax[0].set_ylabel('prix et p&l')
+	#	----------------
+	ax[1].plot([np.nan]+list(tonumpy(πLhc[0,:,0,0]))+[np.nan], '-x', color='green', label=f'hold achat')
+	ax[1].plot([np.nan]+list(tonumpy(πLhc[0,:,1,0]))+[np.nan], '-x', color='red'  , label=f'hold vente')
+	ax[1].plot([0.5]*(1+Tclose+1), color='black')
+	#ax[1].legend()
+	ax[1].set_ylim(0, 1)
+	ax[1].grid(True)
+	ax[1].set_ylabel('πolicy')
+	#	----------------
+	ax[2].plot([np.nan]+list(tonumpy(lLhc[0,:,0,0]))+[np.nan], '-x', color='green', label=f'hold achat')
+	ax[2].plot([np.nan]+list(tonumpy(lLhc[0,:,0,1]))+[np.nan], '--', color='green', label=f'close achat')
+	ax[2].plot([np.nan]+list(tonumpy(lLhc[0,:,1,0]))+[np.nan], '-x', color='red'  , label=f'hold vente')
+	ax[2].plot([np.nan]+list(tonumpy(lLhc[0,:,1,1]))+[np.nan], '--', color='red'  , label=f'close vente')
+	ax[2].plot([0.0]*(1+Tclose+1), color='black')
+	#ax[2].legend()
+	ax[2].grid(True)
+	ax[2].set_ylabel('logits')
+	#	----------------
+	ax[3].plot([np.nan]+list(tonumpy(A[0,:,0,0]))+[np.nan], '-x', color='green', label=f'hold achat')
+	ax[3].plot([np.nan]+list(tonumpy(A[0,:,0,1]))+[np.nan], '--', color='green', label=f'close achat')
+	ax[3].plot([np.nan]+list(tonumpy(A[0,:,1,0]))+[np.nan], '-x', color='red'  , label=f'hold vente')
+	ax[3].plot([np.nan]+list(tonumpy(A[0,:,1,1]))+[np.nan], '--', color='red'  , label=f'close vente')
+	ax[3].plot([0.5]*(1+Tclose+1), color='black')
+	#ax[3].legend()
+	ax[3].grid(True)
+	ax[3].set_ylabel('Adventage')
+	#	----------------
+	plt.show()
+
+if is_Lhc_or_woL == "WOL":
+
+	#	--- Net ---
+	net_woL = WOL.load(file)
+
+	#	--- Sampler --- 
+	z = Z(split='test')
+	cached = Cached_Vs0('test')
+	random.seed(time.time())
+	seeds = z.get_seeds(30)
+
+	Vs0 = cached.get(seeds)
+	p0,p1 = z.pnl.get_p0p1(seeds) #[B,_,M]
+
+	#	f(x)
+	usewol = UseWOL(net_woL, z, seeds=seeds)
+	with torch_eval(net_woL):
+		lwoL = usewol.forward_Tclose()
+		πwoL = MDP.soft(lwoL) #[L,B,T,2]
+
+		A = MDP_WOL.get_Asa(Vs0, πwoL)
+
+	print('  %%achat     pnl_achat   |     %%vente      pnl_vente')
+	for b in range(πwoL.size(0)):
+		pi0 = πwoL[b,0,0].item()
+		pi1 = πwoL[b,1,0].item()
+
+		print(
+			format_float(pi0), JAUNE('O') if pi0>0.5 else ' ', format_float(Vs0[b,0].item()),
+			'     ',
+			format_float(pi1), JAUNE('O') if pi1>0.5 else ' ', format_float(Vs0[b,1].item()),
+		)
+
+	#	=========================
+
+	#	seeds
+	seeds_all = z.valid_seeds
+	bsize     = 1024
+	all_Vs0   = torch.zeros(*[0, 2], dtype=float32, device=device)
+	all_p0s   = torch.zeros(*[0, 2], dtype=float32, device=device)
+	TOT       = int(seeds_all.size(0)) // bsize + 1
+
+	with torch_eval(net_woL):
+		for k in tqdm(range(TOT)):
+
+			#	f(x)
+			seeds = seeds_all[k*bsize : k*bsize + bsize]
+			use = UseWOL(net_woL, z, seeds)
+			l = use.forward_Tclose()
+			π = MDP.soft(l)
+			new_p0s = π[:,:,0]
+
+			#	V[s0]
+			Vs0 = cached.get(seeds)
+			new_Vs0 = MDP_WOL.get_Es0(Vs0, π)
+
+			#	update
+			all_Vs0 = cat([all_Vs0, new_Vs0], 0) #add batch
+			all_p0s = cat([all_p0s, new_p0s], 0)
+
+	print(TITRE('Values'))
+	pourcent = torch.where(all_p0s>0.5,1.0,0.0).mean().item()
+	print('+', F.relu(all_Vs0).mean().item()*60/15*24*30, '-', F.relu(-all_Vs0).mean().item()*60/15*24*30)
+	print('~ ', all_Vs0.mean().item()/15*60*24*30, '$ / mois et ', pourcent*100, '%', int(pourcent*60*24), 'trades par jours')
